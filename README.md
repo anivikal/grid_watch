@@ -99,3 +99,15 @@ The backend pushes a JSON payload every 3 seconds to all connected clients.
 - Python 3.8+
 - `flask` (only external dependency)
 - Modern browser (Chrome/Firefox/Safari)
+To deploy on Render (you need to log in)
+Go to dashboard.render.com → log in with GitHub
+Click New + → Web Service
+Connect anivikal/grid_watch
+Render will auto-detect render.yaml — just click Apply
+Or manually set:
+Runtime: Python 3
+Build: pip install -r requirements.txt
+Start: gunicorn app:app --worker-class gthread --workers 1 --threads 8 --timeout 120 --bind 0.0.0.0:$PORT
+Plan: Free
+Click Create Web Service → ~3 min build
+The demo flow is now complete end-to-end: Map (red dot) → click → popup with 🔍 button → Forensic page (gap chart appears) → nav to ⚡ Audit Queue → ROI table → 🔍 Forensics per row
