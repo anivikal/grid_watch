@@ -1,0 +1,205 @@
+{% extends "base.html" %}
+{% set active = "audit" %}
+{% block title %}Audit Queue{% endblock %}
+
+{% block extra_head %}
+<script src="https://cdn.plot.ly/plotly-2.27.0.min.js"></script>
+<style>
+.audit-summary { display: grid; grid-template-columns: repeat(4, 1fr); gap: 16px; margin-bottom: 24px; }
+.priority-badge {
+  display: inline-flex; align-items: center; justify-content: center;
+  width: 28px; height: 28px; border-radius: 50%;
+  font-family: var(--font-mono); font-size: .72rem; font-weight: 700;
+}
+.theft-type-chip {
+  display: inline-flex; align-items: center; gap: 5px;
+  padding: 3px 10px; border-radius: 3px;
+  font-family: var(--font-mono); font-size: .62rem; font-weight: 700;
+}
+.dispatch-badge {
+  display: inline-block; padding: 2px 8px; border-radius: 3px;
+  font-family: var(--font-mono); font-size: .6rem; font-weight: 700;
+  text-transform: uppercase; letter-spacing: .06em; margin-bottom: 5px;
+}
+tbody tr { cursor: default; }
+tbody tr:hover { background: var(--surface2) !important; }
+@media (max-width: 768px) {
+  .audit-summary { grid-template-columns: repeat(2, 1fr); }
+}
+</style>
+{% endblock %}
+
+{% block content %}
+<h1>⚡ Audit Priority Queue</h1>
+<div class="page-sub">ROI-ranked field dispatch list · live data · updated every 3 s</div>
+
+<!-- Summary strip -->
+<div class="audit-summary" id="audit-summary">
+  <div class="card" style="text-align:center">
+    <div class="card-title">Feeders Flagged</div>
+    <div class="stat-num" id="s-flagged" style="color:var(--red)">—</div>
+    <div class="stat-label">Need Inspection</div>
+  </div>
+  <div class="card" style="text-align:center">
+    <div class="card-title">Total Stolen / mo</div>
+    <div class="stat-num" id="s-stolen" style="color:var(--yellow)">—</div>
+    <div class="stat-label">kWh per month</div>
+  </div>
+  <div class="card" style="text-align:center">
+    <div class="card-title">Recovery If Dispatched</div>
+    <div class="stat-num" id="s-recovery" style="color:var(--green)">—</div>
+    <div class="stat-label">This billing cycle</div>
+  </div>
+  <div class="card" style="text-align:center">
+    <div class="card-title">Avg Audit ROI</div>
+    <div class="stat-num" id="s-roi" style="color:var(--green)">—</div>
+    <div class="stat-label">Per field dispatch</div>
+  </div>
+</div>
+
+<!-- Bar chart: Recovery vs Field Cost -->
+<div class="card" style="margin-bottom:24px">
+  <div class="card-title">Recovery Value vs. Field Audit Cost — Top 12 Flagged Feeders</div>
+  <div id="audit-chart" style="height:240px"></div>
+</div>
+
+<!-- Priority Table -->
+<div class="card">
+  <div class="card-title" style="display:flex;justify-content:space-between;align-items:center">
+    <span>Prioritized Dispatch List</span>
+    <span style="font-size:.6rem;color:var(--muted)">Click any row to open Forensic Analysis</span>
+  </div>
+  <div style="overflow-x:auto">
+    <table>
+      <thead>
+        <tr>
+          <th>#</th>
+          <th>Transformer</th>
+          <th>Zone</th>
+          <th>Theft Type</th>
+          <th>Probability</th>
+          <th>Stolen / mo</th>
+          <th>Recovery</th>
+          <th>ROI</th>
+          <th>Dispatch</th>
+        </tr>
+      </thead>
+      <tbody id="audit-tbody"></tbody>
+    </table>
+  </div>
+</div>
+
+<script>
+let chartRendered = false;
+
+function probColor(p) {
+  return p > 70 ? '#ff3b5c' : p > 40 ? '#f5c518' : '#00e5a0';
+}
+function roiColor(r)  { return r >= 8 ? '#00e5a0' : r >= 3 ? '#f5c518' : '#ff3b5c'; }
+function roiColorCss(r) { return r >= 8 ? 'var(--green)' : r >= 3 ? 'var(--yellow)' : 'var(--red)'; }
+
+function renderAudit(tfs) {
+  const all     = [...tfs].sort((a, b) => b.theft_probability - a.theft_probability);
+  const flagged = all.filter(t => t.theft_probability > 35);
+
+  // Summary
+  const totalRecovery = flagged.reduce((s, t) => s + (t.recovery_value || 0), 0);
+  const totalStolen   = flagged.reduce((s, t) => s + (t.stolen_units   || 0), 0);
+  const avgRoi        = flagged.length
+    ? flagged.reduce((s, t) => s + (t.roi_value / Math.max(t.field_cost, 1)), 0) / flagged.length
+    : 0;
+
+  document.getElementById('s-flagged').textContent  = flagged.length;
+  document.getElementById('s-stolen').textContent   = `${Math.round(totalStolen).toLocaleString()} kWh`;
+  document.getElementById('s-recovery').textContent = `₹${Math.round(totalRecovery).toLocaleString()}`;
+  document.getElementById('s-roi').textContent      = `${avgRoi.toFixed(1)}x`;
+
+  // Plotly bar chart
+  const top12 = flagged.slice(0, 12);
+  const traces = [
+    {
+      name: 'Recovery Value (₹)',
+      x: top12.map(t => t.id),
+      y: top12.map(t => t.recovery_value || 0),
+      type: 'bar',
+      marker: { color: top12.map(t => probColor(t.theft_probability)), opacity: 0.9 }
+    },
+    {
+      name: 'Field Audit Cost (₹)',
+      x: top12.map(t => t.id),
+      y: top12.map(t => t.field_cost || 0),
+      type: 'bar',
+      marker: { color: 'rgba(74,96,128,0.65)' }
+    }
+  ];
+  const layout = {
+    paper_bgcolor: 'transparent', plot_bgcolor: 'transparent',
+    margin: { t: 8, b: 40, l: 65, r: 10 },
+    barmode: 'group',
+    legend: { font: { family: 'Space Mono', size: 10, color: '#c8d8f0' }, bgcolor: 'transparent' },
+    xaxis: {
+      tickfont: { family: 'Space Mono', size: 9, color: '#4a6080' },
+      gridcolor: '#1e3050', linecolor: '#1e3050'
+    },
+    yaxis: {
+      tickfont: { family: 'Space Mono', size: 9, color: '#4a6080' },
+      gridcolor: '#1e3050', linecolor: '#1e3050', tickprefix: '₹'
+    },
+    font: { family: 'Space Mono' },
+  };
+  if (!chartRendered) {
+    Plotly.newPlot('audit-chart', traces, layout, { displayModeBar: false, responsive: true });
+    chartRendered = true;
+  } else {
+    Plotly.react('audit-chart', traces, layout, { displayModeBar: false, responsive: true });
+  }
+
+  // Table
+  document.getElementById('audit-tbody').innerHTML = all.slice(0, 18).map((t, i) => {
+    const pc   = probColor(t.theft_probability);
+    const roi  = t.field_cost > 0 ? t.roi_value / t.field_cost : 0;
+    const rc   = roiColorCss(roi);
+    const rank = i + 1;
+    const dispatchLabel  = rank <= 3  ? '48 hours'  : rank <= 8  ? 'This week' : 'Next cycle';
+    const dispatchColor  = rank <= 3  ? 'var(--red)': rank <= 8  ? 'var(--yellow)' : 'var(--muted)';
+    const dispatchBg     = rank <= 3  ? 'rgba(255,59,92,.12)' : rank <= 8 ? 'rgba(245,197,24,.12)' : 'rgba(74,96,128,.12)';
+    const rankBg         = rank <= 3  ? '#ff3b5c' : rank <= 8 ? '#f5c518' : '#1e3050';
+    const rankColor      = rank <= 3  ? '#fff'    : rank <= 8 ? '#000' : '#4a6080';
+
+    return `
+    <tr onclick="window.location='/forensic/${t.id}'" style="cursor:pointer">
+      <td>
+        <div class="priority-badge" style="background:${rankBg};color:${rankColor}">${rank}</div>
+      </td>
+      <td>
+        <div style="font-weight:700;color:var(--white);font-family:var(--font-mono);font-size:.75rem">${t.name}</div>
+        <div style="font-family:var(--font-mono);font-size:.58rem;color:var(--muted)">${t.id}</div>
+      </td>
+      <td>
+        <div style="font-family:var(--font-mono);font-size:.68rem">${t.zone || '—'}</div>
+        <div style="font-family:var(--font-mono);font-size:.58rem;color:var(--muted)">${t.income_band || '—'} income</div>
+      </td>
+      <td>
+        <span class="theft-type-chip" style="background:${(t.theft_color||'#888')}20;color:${t.theft_color||'#888'};border:1px solid ${(t.theft_color||'#888')}40">
+          ${t.theft_icon||''} ${t.theft_label||'—'}
+        </span>
+      </td>
+      <td>
+        <span style="font-family:var(--font-mono);font-weight:700;font-size:.9rem;color:${pc}">${t.theft_probability}%</span>
+      </td>
+      <td style="font-family:var(--font-mono);color:var(--yellow)">${(t.stolen_units||0).toLocaleString()} kWh</td>
+      <td style="font-family:var(--font-mono);color:var(--green)">₹${Number(t.recovery_value||0).toLocaleString()}</td>
+      <td>
+        <span style="font-family:var(--font-mono);font-weight:700;font-size:.9rem;color:${rc}">${roi.toFixed(1)}x</span>
+      </td>
+      <td>
+        <div class="dispatch-badge" style="background:${dispatchBg};color:${dispatchColor}">${dispatchLabel}</div>
+        <a href="/forensic/${t.id}" class="btn btn-primary" style="font-size:.6rem;padding:4px 10px" onclick="event.stopPropagation()">🔍 Forensics</a>
+      </td>
+    </tr>`;
+  }).join('');
+}
+
+window.onDataUpdate = d => renderAudit(d.transformers);
+</script>
+{% endblock %}
